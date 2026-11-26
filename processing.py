@@ -299,3 +299,26 @@ def save_jpeg(image: Image.Image, destination: Path) -> None:
     except BaseException:
         destination.unlink(missing_ok=True)
         raise
+
+
+class ReviewRequired(ValueError):
+    pass
+
+
+@dataclass(frozen=True)
+class Correction:
+    scale: Scale
+    crop_y: int
+
+
+def prepare_image(
+    image: Image.Image, report: Analysis, correction: Correction | None = None,
+) -> tuple[Image.Image, Scale]:
+    if correction is not None:
+        scale = calculate_scale(correction.scale)
+        return render(image, correction.crop_y, scale), scale
+    original = report.original_scale
+    if report.issues or original is None or report.crop_y is None:
+        raise ReviewRequired(" ".join(report.issues) or "Проверьте масштаб и границу обрезки.")
+    scale = calculate_scale(original, report.metadata_nm_per_px)
+    return render(image, report.crop_y, scale), scale
