@@ -7,11 +7,11 @@ import sys
 
 from PIL import Image
 from PySide6.QtCore import Qt, QThread, Signal
-from PySide6.QtGui import QColor, QImage, QPainter, QPixmap
+from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
-    QApplication, QComboBox, QFileDialog, QFrame, QGraphicsScene, QGraphicsView,
+    QApplication, QComboBox, QDialog, QFileDialog, QFrame, QGraphicsScene, QGraphicsView,
     QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow, QMessageBox,
-    QPlainTextEdit, QProgressBar, QPushButton, QSpinBox, QSplitter,
+    QPlainTextEdit, QProgressBar, QPushButton, QSplitter,
     QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
@@ -23,7 +23,6 @@ STYLE = """
 QMainWindow, QWidget#window { background: #eef2f5; color: #182935; }
 QFrame#card { background: white; border: 1px solid #d9e2e8; border-radius: 10px; }
 QLabel { color: #182935; }
-QLabel#title { font-size: 25px; font-weight: 700; }
 QLabel#section { font-size: 14px; font-weight: 650; }
 QLabel#muted { color: #526776; }
 QLabel#notice { color: #81501c; }
@@ -31,17 +30,17 @@ QPushButton { background: white; color: #203441; border: 1px solid #c9d5dd;
               border-radius: 6px; min-height: 30px; padding: 2px 11px; }
 QPushButton:hover { background: #f0f7f6; border-color: #669590; }
 QPushButton:focus { border-color: #23736a; }
-QPushButton#primary { background: #1b6d63; color: white; border-color: #1b6d63; }
-QPushButton#primary:hover { background: #16594f; }
-QPushButton:disabled, QPushButton#primary:disabled {
+QPushButton[primary="true"] { background: #1b6d63; color: white; border-color: #1b6d63; }
+QPushButton[primary="true"]:hover { background: #16594f; }
+QPushButton:disabled, QPushButton[primary="true"]:disabled {
     background: #edf1f3; color: #657681; border-color: #dbe3e8; }
-QTreeWidget, QPlainTextEdit, QLineEdit, QSpinBox, QComboBox {
+QTreeWidget, QPlainTextEdit, QLineEdit, QComboBox {
     background: white; color: #182935; border: 1px solid #d9e2e8; border-radius: 5px; }
 QTreeWidget { alternate-background-color: #f4f7f9; }
 QTreeWidget::item { min-height: 26px; padding: 0 4px; }
 QTreeWidget::item:selected { background: #d5ebe8; color: #163e3a; }
 QHeaderView::section { background: #eef3f6; color: #405564; border: 0; padding: 5px; }
-QLineEdit, QSpinBox, QComboBox { min-height: 30px; padding-left: 7px; }
+QLineEdit, QComboBox { min-height: 30px; padding-left: 7px; }
 QProgressBar { background: #eaf0f3; border: 0; border-radius: 4px; max-height: 7px; }
 QProgressBar::chunk { background: #258578; border-radius: 4px; }
 QGraphicsView { background: #17222e; border: 0; border-radius: 5px; }
@@ -78,9 +77,11 @@ class Preview(QGraphicsView):
         self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
         self.auto_fit = True
         self.picking = False
+        self.crop_guide = None
 
     def show_image(self, image, canvas_height=None):
         self.scene().clear()
+        self.crop_guide = None
         if image is None:
             self.setSceneRect(0, 0, 0, 0)
             return
@@ -89,6 +90,15 @@ class Preview(QGraphicsView):
         self.scene().addPixmap(QPixmap.fromImage(preview))
         self.setSceneRect(0, 0, image.width, canvas_height or image.height)
         self.fit()
+
+    def mark_crop(self, y):
+        if self.crop_guide is not None:
+            self.scene().removeItem(self.crop_guide)
+            self.crop_guide = None
+        if y is not None and not self.sceneRect().isEmpty():
+            pen = QPen(QColor("#24dab6"), 2, Qt.PenStyle.DashLine)
+            pen.setCosmetic(True)
+            self.crop_guide = self.scene().addLine(0, y, self.sceneRect().width(), y, pen)
 
     def fit(self):
         self.auto_fit = True
@@ -169,6 +179,8 @@ class MainWindow(QMainWindow):
         self.worker = None
         self.pick = None
         self.first_x = None
+        self.manual_bar_pixels = None
+        self.manual_crop_y = None
         self.items = {}
         self.corrections = {}
         self.totals = Counter()
@@ -181,81 +193,73 @@ class MainWindow(QMainWindow):
         root.setContentsMargins(20, 14, 20, 10)
         root.setSpacing(12)
         toolbar = QHBoxLayout()
-        toolbar.addWidget(label("SEM Scale Editor", "title"))
-        toolbar.addStretch()
         self.open_file_button = QPushButton("Открыть TIFF")
         self.open_file_button.clicked.connect(self.open_file)
         self.open_folder_button = QPushButton("Открыть папку")
         self.open_folder_button.clicked.connect(self.open_folder)
         self.destination_button = QPushButton("Папка сохранения")
         self.destination_button.clicked.connect(self.choose_destination)
-        for button in (self.open_file_button, self.open_folder_button, self.destination_button):
-            toolbar.addWidget(button)
+        toolbar.addWidget(self.open_file_button)
+        toolbar.addWidget(self.open_folder_button)
+        toolbar.addStretch()
+        toolbar.addWidget(self.destination_button)
         root.addLayout(toolbar)
 
-        split = QSplitter()
-        split.setChildrenCollapsible(False)
-        root.addWidget(split, 1)
-        sidebar, sidebar_layout = card()
+        self.empty_state = label("Откройте TIFF или папку со снимками.", "section")
+        self.empty_state.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        root.addWidget(self.empty_state, 1)
+        self.split = QSplitter()
+        self.split.setChildrenCollapsible(False)
+        self.split.hide()
+        root.addWidget(self.split, 1)
+        self.sidebar, sidebar_layout = card()
         self.files_heading = label("Снимки", "section")
         sidebar_layout.addWidget(self.files_heading)
         self.files = QTreeWidget()
         self.files.setHeaderLabels(["Файл", "Статус"])
         self.files.setRootIsDecorated(False)
         self.files.setAlternatingRowColors(True)
-        self.files.setMinimumWidth(242)
+        self.files.setMinimumWidth(200)
         self.files.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self.files.header().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         self.files.currentItemChanged.connect(self.select_file)
         sidebar_layout.addWidget(self.files, 1)
-        self.progress = QProgressBar()
-        self.progress.setTextVisible(False)
-        self.progress.setRange(0, 1)
-        self.progress.setValue(0)
-        sidebar_layout.addWidget(self.progress)
-        self.summary = label("Выберите TIFF или папку", "muted")
-        self.summary.setWordWrap(True)
-        sidebar_layout.addWidget(self.summary)
-        sidebar_layout.addSpacing(5)
-        sidebar_layout.addWidget(label("Журнал", "section"))
-        self.log = QPlainTextEdit()
-        self.log.setReadOnly(True)
-        self.log.setPlaceholderText("Здесь появятся ошибки и пропуски.")
-        self.log.setMaximumHeight(125)
-        sidebar_layout.addWidget(self.log)
-        split.addWidget(sidebar)
+        self.split.addWidget(self.sidebar)
+        self.sidebar.hide()
 
         workspace, work_layout = card()
         self.work_layout = work_layout
-        self.file_heading = label("Предпросмотр", "section")
+        view_header = QHBoxLayout()
+        self.file_heading = label("", "section")
         self.file_heading.setWordWrap(True)
-        work_layout.addWidget(self.file_heading)
-        self.destination_label = label("Папка сохранения не выбрана", "muted")
+        view_header.addWidget(self.file_heading, 1)
+        self.fit_button = QPushButton("Показать целиком")
+        view_header.addWidget(self.fit_button)
+        work_layout.addLayout(view_header)
+
+        self.destination_label = label("", "muted")
         self.destination_label.setWordWrap(True)
+        self.destination_label.hide()
         work_layout.addWidget(self.destination_label)
 
         views = QHBoxLayout()
         self.before = Preview()
         self.after = Preview()
         self.before.point_picked.connect(self.on_point_picked)
+        self.fit_button.clicked.connect(self.before.fit)
+        self.fit_button.clicked.connect(self.after.fit)
         for title, preview in (("До", self.before), ("После", self.after)):
             pane = QWidget()
             column = QVBoxLayout(pane)
             column.setContentsMargins(0, 0, 0, 0)
-            header = QHBoxLayout()
-            header.addWidget(label(title, "section"))
-            header.addStretch()
-            fit = QPushButton("Вписать")
-            fit.clicked.connect(preview.fit)
-            header.addWidget(fit)
-            column.addLayout(header)
+            column.addWidget(label(title, "section"))
             column.addWidget(preview, 1)
             views.addWidget(pane, 1)
             if preview is self.after:
                 self.after_pane = pane
         work_layout.addLayout(views, 1)
 
-        self.measurements = label("Исходная и новая линейки появятся после открытия TIFF.", "muted")
+        self.measurements = label("", "muted")
         self.measurements.setWordWrap(True)
         self.notice = label("", "notice")
         self.notice.setWordWrap(True)
@@ -269,10 +273,11 @@ class MainWindow(QMainWindow):
         actions = QHBoxLayout()
         self.manual_button = QPushButton("Ручная коррекция")
         self.manual_button.clicked.connect(self.toggle_manual)
-        self.save_button = QPushButton("Сохранить снимок")
+        self.save_button = QPushButton("Сохранить JPEG")
+        self.save_button.setProperty("primary", True)
         self.save_button.clicked.connect(lambda: self.start_export(False))
         self.batch_button = QPushButton("Обработать папку")
-        self.batch_button.setObjectName("primary")
+        self.batch_button.setProperty("primary", True)
         self.batch_button.clicked.connect(lambda: self.start_export(True))
         actions.addWidget(self.manual_button)
         actions.addStretch()
@@ -280,55 +285,78 @@ class MainWindow(QMainWindow):
         actions.addWidget(self.batch_button)
         work_layout.addLayout(actions)
 
-        split.addWidget(workspace)
-        split.setStretchFactor(0, 0)
-        split.setStretchFactor(1, 1)
-        split.setSizes([310, 880])
-        self.statusBar().showMessage("Колесо мыши изменяет масштаб предпросмотра.")
+        self.split.addWidget(workspace)
+        self.split.setStretchFactor(0, 0)
+        self.split.setStretchFactor(1, 1)
+
+        footer = QHBoxLayout()
+        self.progress = QProgressBar()
+        self.progress.setTextVisible(False)
+        self.progress.setFixedWidth(120)
+        self.progress.hide()
+        self.summary = label("", "muted")
+        self.summary.setWordWrap(True)
+        self.summary.hide()
+        self.log_button = QPushButton("Журнал")
+        self.log_button.hide()
+        footer.addWidget(self.progress)
+        footer.addWidget(self.summary, 1)
+        footer.addWidget(self.log_button)
+        root.addLayout(footer)
+
+        self.journal = QDialog(self)
+        self.journal.setWindowTitle("Журнал обработки")
+        self.journal.resize(540, 300)
+        journal_layout = QVBoxLayout(self.journal)
+        self.log = QPlainTextEdit()
+        self.log.setReadOnly(True)
+        journal_layout.addWidget(self.log)
+        close_journal = QPushButton("Закрыть")
+        close_journal.clicked.connect(self.journal.close)
+        journal_layout.addWidget(close_journal, alignment=Qt.AlignmentFlag.AlignRight)
+        self.log_button.clicked.connect(self.journal.show)
+        self.log.textChanged.connect(
+            lambda: self.log_button.setVisible(not self.log.document().isEmpty()),
+        )
         self.update_buttons()
 
     def build_manual_panel(self):
         panel = QWidget()
-        fields = QHBoxLayout(panel)
-        fields.setContentsMargins(0, 0, 0, 3)
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(0, 0, 0, 3)
+
+        points = QPushButton("Измерить линейку")
+        points.clicked.connect(lambda: self.start_picking("length"))
+        crop = QPushButton("Указать границу")
+        crop.clicked.connect(lambda: self.start_picking("crop"))
+        self.manual_hint = label("", "muted")
+        self.manual_hint.setWordWrap(True)
+        picks = QHBoxLayout()
+        picks.addWidget(points)
+        picks.addWidget(crop)
+        picks.addWidget(self.manual_hint, 1)
+        layout.addLayout(picks)
+
         self.value_field = QLineEdit()
         self.value_field.setMaxLength(18)
+        self.value_field.setMaximumWidth(110)
         self.value_field.setPlaceholderText("Например, 100")
         self.unit_field = QComboBox()
         self.unit_field.addItems(["нм", "мкм", "мм"])
-        self.pixels_field = QSpinBox()
-        self.pixels_field.setSpecialValueText("—")
-        self.crop_field = QSpinBox()
-        self.crop_field.setSpecialValueText("—")
-        self.crop_field.setToolTip("Число строк, оставляемых сверху.")
-        for title, field in (
-            ("Значение", self.value_field), ("Единица", self.unit_field),
-            ("Длина, px", self.pixels_field), ("Обрезка, px", self.crop_field),
-        ):
-            column = QVBoxLayout()
-            heading = label(title, "muted")
-            heading.setBuddy(field)
-            column.addWidget(heading)
-            column.addWidget(field)
-            fields.addLayout(column, 1)
-        picks = QVBoxLayout()
-        points = QPushButton("Два штриха")
-        points.setToolTip("Указать центры крайних штрихов на исходнике.")
-        points.clicked.connect(lambda: self.start_picking("length"))
-        crop = QPushButton("Линия обрезки")
-        crop.setToolTip("Указать первую строку, которая будет удалена.")
-        crop.clicked.connect(lambda: self.start_picking("crop"))
-        picks.addWidget(points)
-        picks.addWidget(crop)
-        fields.addLayout(picks)
-        confirm = QVBoxLayout()
+        caption = label("Подпись на снимке", "muted")
+        caption.setBuddy(self.value_field)
         apply = QPushButton("Применить")
         apply.clicked.connect(self.apply_correction)
-        reset = QPushButton("Вернуть авто")
+        reset = QPushButton("Сбросить правки")
         reset.clicked.connect(self.reset_correction)
-        confirm.addWidget(apply)
-        confirm.addWidget(reset)
-        fields.addLayout(confirm)
+        fields = QHBoxLayout()
+        fields.addWidget(caption)
+        fields.addWidget(self.value_field)
+        fields.addWidget(self.unit_field)
+        fields.addStretch()
+        fields.addWidget(reset)
+        fields.addWidget(apply)
+        layout.addLayout(fields)
         return panel
 
     def open_file(self):
@@ -358,6 +386,14 @@ class MainWindow(QMainWindow):
         self.cancel_pick()
         self.source_root = source_root
         self.folder_mode = folder_mode
+        self.empty_state.hide()
+        self.split.show()
+        self.sidebar.setVisible(folder_mode)
+        if folder_mode:
+            self.split.setSizes([276, self.width() - 276])
+        self.save_button.setProperty("primary", not folder_mode)
+        self.save_button.style().unpolish(self.save_button)
+        self.save_button.style().polish(self.save_button)
         self.corrections.clear()
         self.files.blockSignals(True)
         self.files.clear()
@@ -371,10 +407,10 @@ class MainWindow(QMainWindow):
             self.files.addTopLevelItem(item)
         self.files.blockSignals(False)
         self.files_heading.setText(f"Снимки  ·  {len(files)}")
-        self.progress.setRange(0, len(files))
-        self.progress.setValue(0)
-        self.summary.setText("Выберите папку сохранения." if self.destination is None else "Готово к проверке.")
+        self.progress.hide()
+        self.summary.hide()
         self.log.clear()
+        self.journal.close()
         self.files.setCurrentItem(self.files.topLevelItem(0))
 
     def choose_destination(self):
@@ -387,16 +423,18 @@ class MainWindow(QMainWindow):
     def set_destination(self, path):
         if self.destination != path:
             self.destination = path
-            self.destination_label.setText(f"Сохранение: {path}")
+            self.destination_label.setText(f"Сохранение в {path}")
+            self.destination_label.show()
             for item in self.items.values():
                 item.setText(1, "В очереди")
-            self.progress.setValue(0)
-            self.summary.setText("Папка сохранения выбрана.")
+            self.progress.hide()
+            self.summary.hide()
             self.refresh_preview()
 
     def select_file(self, item, previous=None):
         if item is None:
             return
+        self.manual_panel.hide()
         self.cancel_pick()
         self.current = item.data(0, Qt.ItemDataRole.UserRole)
         self.file_heading.setText(item.text(0))
@@ -411,7 +449,6 @@ class MainWindow(QMainWindow):
             self.show_notice(str(error))
             item.setText(1, "Ошибка")
             self.log.appendPlainText(f"{item.text(0)} — {error}")
-            self.manual_panel.hide()
             self.update_buttons()
             return
         self.before.show_image(self.image)
@@ -466,6 +503,7 @@ class MainWindow(QMainWindow):
     def toggle_manual(self):
         self.cancel_pick()
         self.manual_panel.setVisible(self.manual_panel.isHidden())
+        self.show_manual_selection()
 
     def fill_fields(self):
         correction = self.corrections.get(self.current)
@@ -479,10 +517,21 @@ class MainWindow(QMainWindow):
         value, unit = label_parts or ("", "мкм")
         self.value_field.setText(str(value).replace(".", ","))
         self.unit_field.setCurrentText(unit)
-        self.pixels_field.setRange(0, self.image.width)
-        self.pixels_field.setValue(pixels or 0)
-        self.crop_field.setRange(0, self.image.height)
-        self.crop_field.setValue(crop_y or 0)
+        self.manual_bar_pixels = pixels
+        self.manual_crop_y = crop_y
+        self.show_manual_selection()
+
+    def show_manual_selection(self):
+        if self.manual_panel.isHidden():
+            self.before.mark_crop(None)
+            return
+        self.before.mark_crop(self.manual_crop_y)
+        length = (
+            f"Линейка {self.manual_bar_pixels} px"
+            if self.manual_bar_pixels else "Отметьте два крайних штриха"
+        )
+        boundary = "Граница отмечена" if self.manual_crop_y is not None else "Отметьте границу"
+        self.manual_hint.setText(f"{length} · {boundary}")
 
     def start_picking(self, mode):
         self.pick = mode
@@ -491,28 +540,32 @@ class MainWindow(QMainWindow):
         self.work_layout.activate()
         self.before.focus_on_original_ruler()
         self.before.set_picking(True)
-        instruction = "Укажите левый штрих." if mode == "length" else "Укажите первую удаляемую строку."
-        self.statusBar().showMessage(instruction)
+        self.fit_button.setEnabled(False)
+        instruction = (
+            "Нажмите на центр левого штриха."
+            if mode == "length" else "Нажмите на верхний край технической полосы."
+        )
+        self.manual_hint.setText(instruction)
 
     def on_point_picked(self, x, y):
         if self.pick == "length" and self.first_x is None:
             self.first_x = x
-            self.statusBar().showMessage("Укажите правый штрих.")
+            self.manual_hint.setText("Нажмите на центр правого штриха.")
             return
         if self.pick == "length":
-            self.pixels_field.setValue(abs(x - self.first_x))
+            self.manual_bar_pixels = abs(x - self.first_x)
         elif self.pick == "crop":
-            self.crop_field.setValue(y)
+            self.manual_crop_y = y
         self.cancel_pick()
-        self.statusBar().showMessage("Проверьте поля и нажмите «Применить».")
 
     def cancel_pick(self):
         if self.pick is not None:
-            self.statusBar().clearMessage()
             self.after_pane.show()
             self.before.fit()
         self.pick = self.first_x = None
         self.before.set_picking(False)
+        self.fit_button.setEnabled(self.image is not None)
+        self.show_manual_selection()
 
     def apply_correction(self):
         self.cancel_pick()
@@ -520,8 +573,10 @@ class MainWindow(QMainWindow):
             text = self.value_field.text().strip().replace(",", ".")
             if not text or any(letter not in "0123456789." for letter in text):
                 raise InvalidOperation
-            scale = Scale(Decimal(text), self.unit_field.currentText(), self.pixels_field.value())
-            correction = Correction(scale, self.crop_field.value())
+            if not self.manual_bar_pixels or not self.manual_crop_y:
+                raise ValueError("Отметьте штрихи линейки и границу обрезки на исходнике.")
+            scale = Scale(Decimal(text), self.unit_field.currentText(), self.manual_bar_pixels)
+            correction = Correction(scale, self.manual_crop_y)
             prepare_image(self.image, self.report, correction)
         except InvalidOperation:
             self.show_notice("Введите число в поле «Значение».")
@@ -531,6 +586,8 @@ class MainWindow(QMainWindow):
             return
         self.corrections[self.current] = correction
         self.items[self.current].setText(1, "Готов")
+        self.manual_panel.hide()
+        self.show_manual_selection()
         self.before.fit()
         self.refresh_preview()
 
@@ -543,14 +600,20 @@ class MainWindow(QMainWindow):
         self.refresh_preview()
 
     def start_export(self, batch):
-        if self.worker is not None or self.destination is None:
+        if self.worker is not None:
             return
+        if self.destination is None:
+            self.choose_destination()
+            if self.destination is None:
+                return
         files = list(self.items) if batch else [self.current]
         self.cancel_pick()
         self.totals.clear()
         self.progress.setRange(0, len(files))
         self.progress.setValue(0)
         self.summary.setText(f"Обработано 0 из {len(files)}")
+        self.summary.show()
+        self.progress.show()
         self.worker = ExportThread(
             files, self.source_root, self.destination, dict(self.corrections), self,
         )
@@ -575,10 +638,14 @@ class MainWindow(QMainWindow):
         self.log.appendPlainText(message)
 
     def finish_export(self):
-        self.summary.setText(
-            f"Сохранено: {self.totals['saved']} · Проверить: {self.totals['review']}\n"
-            f"Пропущено: {self.totals['skipped']} · Ошибки: {self.totals['error']}"
+        counts = (
+            ("saved", "Сохранено"), ("review", "Проверить"),
+            ("skipped", "Пропущено"), ("error", "Ошибок"),
         )
+        self.summary.setText(" · ".join(
+            f"{title} {self.totals[status]}" for status, title in counts if self.totals[status]
+        ))
+        self.progress.hide()
         self.worker.deleteLater()
         self.worker = None
         self.update_buttons()
@@ -587,11 +654,15 @@ class MainWindow(QMainWindow):
         idle = self.worker is None
         for widget in (self.open_file_button, self.open_folder_button, self.destination_button, self.files):
             widget.setEnabled(idle)
-        self.manual_button.setEnabled(idle and self.report is not None)
+        self.destination_button.setVisible(bool(self.items))
+        self.fit_button.setEnabled(self.image is not None and self.pick is None)
+        self.manual_button.setVisible(self.report is not None)
+        self.manual_button.setEnabled(idle)
         self.manual_panel.setEnabled(idle and self.report is not None)
-        can_save = idle and self.destination is not None
-        self.save_button.setEnabled(can_save and self.ready)
-        self.batch_button.setEnabled(can_save and self.folder_mode and bool(self.items))
+        self.save_button.setVisible(self.report is not None)
+        self.save_button.setEnabled(idle and self.ready)
+        self.batch_button.setVisible(self.folder_mode)
+        self.batch_button.setEnabled(idle and bool(self.items))
 
     def closeEvent(self, event):
         if self.worker is not None:
