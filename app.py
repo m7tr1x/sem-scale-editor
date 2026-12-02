@@ -66,6 +66,7 @@ def card():
 
 class Preview(QGraphicsView):
     point_picked = Signal(int, int)
+    view_changed = Signal()
 
     def __init__(self):
         super().__init__()
@@ -84,6 +85,7 @@ class Preview(QGraphicsView):
         self.crop_guide = None
         if image is None:
             self.setSceneRect(0, 0, 0, 0)
+            self.set_auto_fit(True)
             return
         pixels = image.convert("RGB").tobytes()
         preview = QImage(pixels, image.width, image.height, image.width * 3, QImage.Format.Format_RGB888)
@@ -100,8 +102,13 @@ class Preview(QGraphicsView):
             pen.setCosmetic(True)
             self.crop_guide = self.scene().addLine(0, y, self.sceneRect().width(), y, pen)
 
+    def set_auto_fit(self, enabled):
+        if self.auto_fit != enabled:
+            self.auto_fit = enabled
+            self.view_changed.emit()
+
     def fit(self):
-        self.auto_fit = True
+        self.set_auto_fit(True)
         if not self.sceneRect().isEmpty():
             self.fitInView(self.sceneRect(), Qt.AspectRatioMode.KeepAspectRatio)
 
@@ -116,7 +123,7 @@ class Preview(QGraphicsView):
         current = self.transform().m11()
         factor = 1.25 if event.angleDelta().y() > 0 else 0.8
         if 0.1 <= current * factor <= 8:
-            self.auto_fit = False
+            self.set_auto_fit(False)
             self.scale(factor, factor)
         event.accept()
 
@@ -130,7 +137,7 @@ class Preview(QGraphicsView):
             self.viewport().unsetCursor()
 
     def focus_on_original_ruler(self):
-        self.auto_fit = False
+        self.set_auto_fit(False)
         self.resetTransform()
         self.centerOn(191, self.sceneRect().height())
 
@@ -142,6 +149,16 @@ class Preview(QGraphicsView):
             event.accept()
             return
         super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self.auto_fit and not self.picking and event.buttons() & Qt.MouseButton.LeftButton:
+            point = event.position().toPoint()
+            before = self.mapToScene(point)
+            super().mouseMoveEvent(event)
+            if self.mapToScene(point) != before:
+                self.set_auto_fit(False)
+        else:
+            super().mouseMoveEvent(event)
 
 
 class ExportThread(QThread):
@@ -197,12 +214,9 @@ class MainWindow(QMainWindow):
         self.open_file_button.clicked.connect(self.open_file)
         self.open_folder_button = QPushButton("Открыть папку")
         self.open_folder_button.clicked.connect(self.open_folder)
-        self.destination_button = QPushButton("Папка сохранения")
-        self.destination_button.clicked.connect(self.choose_destination)
         toolbar.addWidget(self.open_file_button)
         toolbar.addWidget(self.open_folder_button)
         toolbar.addStretch()
-        toolbar.addWidget(self.destination_button)
         root.addLayout(toolbar)
 
         self.empty_state = label("Откройте TIFF или папку со снимками.", "section")
@@ -234,6 +248,9 @@ class MainWindow(QMainWindow):
         self.file_heading.setWordWrap(True)
         view_header.addWidget(self.file_heading, 1)
         self.fit_button = QPushButton("Показать целиком")
+        fit_size = self.fit_button.sizePolicy()
+        fit_size.setRetainSizeWhenHidden(True)
+        self.fit_button.setSizePolicy(fit_size)
         view_header.addWidget(self.fit_button)
         work_layout.addLayout(view_header)
 
@@ -246,8 +263,9 @@ class MainWindow(QMainWindow):
         self.before = Preview()
         self.after = Preview()
         self.before.point_picked.connect(self.on_point_picked)
-        self.fit_button.clicked.connect(self.before.fit)
-        self.fit_button.clicked.connect(self.after.fit)
+        for preview in (self.before, self.after):
+            self.fit_button.clicked.connect(preview.fit)
+            preview.view_changed.connect(self.update_fit_button)
         for title, preview in (("До", self.before), ("После", self.after)):
             pane = QWidget()
             column = QVBoxLayout(pane)
@@ -413,23 +431,13 @@ class MainWindow(QMainWindow):
         self.journal.close()
         self.files.setCurrentItem(self.files.topLevelItem(0))
 
-    def choose_destination(self):
-        path = QFileDialog.getExistingDirectory(
-            self, "Папка сохранения", str(self.destination or self.source_root or ""),
-        )
-        if path:
-            self.set_destination(Path(path))
-
     def set_destination(self, path):
         if self.destination != path:
             self.destination = path
-            self.destination_label.setText(f"Сохранение в {path}")
+            self.destination_label.setText(f"Последняя папка сохранения · {path}")
             self.destination_label.show()
             for item in self.items.values():
                 item.setText(1, "В очереди")
-            self.progress.hide()
-            self.summary.hide()
-            self.refresh_preview()
 
     def select_file(self, item, previous=None):
         if item is None:
@@ -540,7 +548,7 @@ class MainWindow(QMainWindow):
         self.work_layout.activate()
         self.before.focus_on_original_ruler()
         self.before.set_picking(True)
-        self.fit_button.setEnabled(False)
+        self.update_fit_button()
         instruction = (
             "Нажмите на центр левого штриха."
             if mode == "length" else "Нажмите на верхний край технической полосы."
@@ -564,7 +572,7 @@ class MainWindow(QMainWindow):
             self.before.fit()
         self.pick = self.first_x = None
         self.before.set_picking(False)
-        self.fit_button.setEnabled(self.image is not None)
+        self.update_fit_button()
         self.show_manual_selection()
 
     def apply_correction(self):
@@ -602,10 +610,12 @@ class MainWindow(QMainWindow):
     def start_export(self, batch):
         if self.worker is not None:
             return
-        if self.destination is None:
-            self.choose_destination()
-            if self.destination is None:
-                return
+        path = QFileDialog.getExistingDirectory(
+            self, "Куда сохранить JPEG", str(self.destination or self.source_root or ""),
+        )
+        if not path:
+            return
+        self.set_destination(Path(path))
         files = list(self.items) if batch else [self.current]
         self.cancel_pick()
         self.totals.clear()
@@ -650,12 +660,15 @@ class MainWindow(QMainWindow):
         self.worker = None
         self.update_buttons()
 
+    def update_fit_button(self):
+        view_changed = not self.before.auto_fit or not self.after.auto_fit
+        self.fit_button.setVisible(self.pick is None and view_changed)
+
     def update_buttons(self):
         idle = self.worker is None
-        for widget in (self.open_file_button, self.open_folder_button, self.destination_button, self.files):
+        for widget in (self.open_file_button, self.open_folder_button, self.files):
             widget.setEnabled(idle)
-        self.destination_button.setVisible(bool(self.items))
-        self.fit_button.setEnabled(self.image is not None and self.pick is None)
+        self.update_fit_button()
         self.manual_button.setVisible(self.report is not None)
         self.manual_button.setEnabled(idle)
         self.manual_panel.setEnabled(idle and self.report is not None)
