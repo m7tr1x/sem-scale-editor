@@ -463,7 +463,7 @@ class MainWindow(QMainWindow):
         self.fill_fields()
         self.refresh_preview()
 
-    def refresh_preview(self):
+    def refresh_preview(self, prepared: tuple[Image.Image, Scale] | None = None):
         if self.report is None:
             self.update_buttons()
             return
@@ -478,7 +478,8 @@ class MainWindow(QMainWindow):
             length = self.report.bar_pixels
             description = f"Измеренная длина: {length} px" if length else "Исходная линейка требует проверки"
         try:
-            output, scale = prepare_image(self.image, self.report, correction)
+            if prepared is None:
+                prepared = prepare_image(self.image, self.report, correction)
         except (ValueError, OSError) as error:
             self.after.show_image(None)
             self.ready = False
@@ -486,15 +487,16 @@ class MainWindow(QMainWindow):
             status = "Проверить" if isinstance(error, ReviewRequired) else "Ошибка"
             self.items[self.current].setText(1, status)
         else:
+            output, scale = prepared
             if correction:
-                source = "ручная коррекция"
+                calibration = "ручная коррекция"
             elif self.report.metadata_nm_per_px is not None:
                 size = format(self.report.metadata_nm_per_px, "f").replace(".", ",")
-                source = f"ZEISS · {size} нм/px"
+                calibration = f"ZEISS · {size} нм/px"
             else:
-                source = "подпись и штрихи"
+                calibration = "подпись и штрихи"
             description += f"     Новая: {scale.label} · {scale.pixels} px     {output.width} × {output.height}"
-            description += f"\nКалибровка: {source}"
+            description += f"\nКалибровка: {calibration}"
             self.after.show_image(output, self.image.height)
             self.ready = True
             self.show_notice("")
@@ -567,11 +569,12 @@ class MainWindow(QMainWindow):
         self.cancel_pick()
 
     def cancel_pick(self):
-        if self.pick is not None:
-            self.after_pane.show()
-            self.before.fit()
+        if self.pick is None:
+            return
         self.pick = self.first_x = None
+        self.after_pane.show()
         self.before.set_picking(False)
+        self.before.fit()
         self.update_fit_button()
         self.show_manual_selection()
 
@@ -585,9 +588,9 @@ class MainWindow(QMainWindow):
                 raise ValueError("Отметьте штрихи линейки и границу обрезки на исходнике.")
             scale = Scale(Decimal(text), self.unit_field.currentText(), self.manual_bar_pixels)
             correction = Correction(scale, self.manual_crop_y)
-            prepare_image(self.image, self.report, correction)
+            prepared = prepare_image(self.image, self.report, correction)
         except InvalidOperation:
-            self.show_notice("Введите число в поле «Значение».")
+            self.show_notice("Введите число из подписи на снимке.")
             return
         except (ValueError, OSError) as error:
             self.show_notice(str(error))
@@ -597,7 +600,7 @@ class MainWindow(QMainWindow):
         self.manual_panel.hide()
         self.show_manual_selection()
         self.before.fit()
-        self.refresh_preview()
+        self.refresh_preview(prepared)
 
     def reset_correction(self):
         self.cancel_pick()

@@ -1,4 +1,4 @@
-"""Обход папок и сохранение JPEG с сохранением относительных путей."""
+"""Пакетный экспорт TIFF в JPEG."""
 
 from collections import Counter
 from collections.abc import Iterator, Mapping

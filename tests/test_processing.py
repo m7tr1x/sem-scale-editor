@@ -23,6 +23,17 @@ def sample_image():
     return image
 
 
+def assert_jpeg(test, path, left, right, pixels):
+    with Image.open(path) as jpeg:
+        test.assertEqual(jpeg.format, "JPEG")
+        test.assertEqual(jpeg.info["dpi"], (300, 300))
+        test.assertEqual(jpeg.size, (1024, 691))
+        test.assertTrue(all(value == 1 for value in jpeg.quantization[0]))
+        row = jpeg.convert("L").crop((left, 665, right, 666)).tobytes()
+        test.assertEqual(row.count(0), pixels)
+        test.assertIn(bytes(pixels), row)
+
+
 class ProcessingTests(unittest.TestCase):
     def test_example_ratio(self):
         scale = calculate_scale(Scale(Decimal(100), "мкм", 300))
@@ -92,7 +103,7 @@ class ProcessingTests(unittest.TestCase):
         with TemporaryDirectory() as folder:
             path = Path(folder) / "подпапка" / "снимок.jpg"
             save_jpeg(result, path)
-            self.assert_jpeg(path, left, right, 150)
+            assert_jpeg(self, path, left, right, 150)
             existing = path.read_bytes()
             with self.assertRaises(FileExistsError):
                 save_jpeg(source, path)
@@ -108,32 +119,22 @@ class ProcessingTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             render(sample_image(), 691, Scale(Decimal(1), "мм", 151))
 
-    def assert_jpeg(self, path, left, right, pixels):
-        with Image.open(path) as jpeg:
-            self.assertEqual(jpeg.format, "JPEG")
-            self.assertEqual(jpeg.info["dpi"], (300, 300))
-            self.assertEqual(jpeg.size, (1024, 691))
-            self.assertTrue(all(value == 1 for value in jpeg.quantization[0]))
-            row = jpeg.convert("L").crop((left, 665, right, 666)).tobytes()
-            self.assertEqual(row.count(0), pixels)
-            self.assertIn(bytes(pixels), row)
-
 
 BROWN = Path(__file__).resolve().parents[1] / "BROWN"
 
 # Значения сверены с исходными подписями и расстояниями между штрихами.
-EXPECTED = {Decimal(pixel_size): values for pixel_size, values in {
-    "11.77": (1, "мкм", 85, 1, 85),
-    "29.41": (10, "мкм", 340, 4, 136),
-    "117.7": (10, "мкм", 85, 10, 85),
-    "294.1": (100, "мкм", 340, 40, 136),
-    "1471": (100, "мкм", 68, 100, 68),
-    "4085": (1, "мм", 245, "0.5", 122),
-    "4744": (1, "мм", 211, "0.5", 105),
-    "4986": (1, "мм", 201, "0.5", 100),
-    "5253": (1, "мм", 190, "0.5", 95),
-    "5447": (1, "мм", 184, "0.5", 92),
-}.items()}
+EXPECTED = {
+    Decimal("11.77"): (1, "мкм", 85, 1, 85),
+    Decimal("29.41"): (10, "мкм", 340, 4, 136),
+    Decimal("117.7"): (10, "мкм", 85, 10, 85),
+    Decimal("294.1"): (100, "мкм", 340, 40, 136),
+    Decimal("1471"): (100, "мкм", 68, 100, 68),
+    Decimal("4085"): (1, "мм", 245, "0.5", 122),
+    Decimal("4744"): (1, "мм", 211, "0.5", 105),
+    Decimal("4986"): (1, "мм", 201, "0.5", 100),
+    Decimal("5253"): (1, "мм", 190, "0.5", 95),
+    Decimal("5447"): (1, "мм", 184, "0.5", 92),
+}
 
 
 @unittest.skipUnless(BROWN.is_dir(), "Локальная папка BROWN отсутствует.")
@@ -169,7 +170,7 @@ class BrownTests(unittest.TestCase):
                     self.assertGreater(bounds[1], 600)
                     destination = Path(folder) / path.relative_to(BROWN).with_suffix(".jpg")
                     save_jpeg(rendered, destination)
-                    ProcessingTests.assert_jpeg(self, destination, bounds[0], bounds[2], new_px)
+                    assert_jpeg(self, destination, bounds[0], bounds[2], new_px)
                     self.assertEqual(sha256(path.read_bytes()).digest(), original_hash)
             self.assertEqual(len(list(Path(folder).rglob("*.jpg"))), 127)
         self.assertEqual(counts, {"short": 57, "long": 70})

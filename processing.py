@@ -227,7 +227,7 @@ def calculate_scale(original: Scale, pixel_size_nm: Decimal | None = None) -> Sc
     if original.pixels <= MAX_BAR_PIXELS:
         return original
 
-    # Числитель и знаменатель сохраняют точную границу для пропорций вроде 100/300.
+    # Умножаем до деления, чтобы 100 мкм на 300 px дали ровно 50 мкм на 150 px.
     numerator = pixel_size_nm if pixel_size_nm is not None else original.nanometers
     denominator = 1 if pixel_size_nm is not None else original.pixels
     limit_nm = numerator * MAX_BAR_PIXELS / denominator
