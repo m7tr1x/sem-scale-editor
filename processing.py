@@ -113,7 +113,7 @@ def read_pixel_size(metadata: str | bytes | None, width: int) -> Decimal | None:
         fields[key] = value.strip()
 
     if "DP_PIXEL_SIZE" in fields and fields["DP_PIXEL_SIZE"].lower() != "calibrated":
-        raise ValueError("В TIFF размер пикселя отмечен как некалиброванный.")
+        raise ValueError("В TIFF указано, что размер пикселя не откалиброван.")
 
     sizes = []
     for key in ("AP_IMAGE_PIXEL_SIZE", "AP_PIXEL_SIZE", "AP_WIDTH"):
@@ -205,7 +205,7 @@ def analyze(image: Image.Image, metadata: str | bytes | None) -> Analysis:
     gray = image.convert("L")
     crop_y = find_crop(gray)
     if crop_y is None:
-        issues.append("Не удалось подтвердить границу технической полосы.")
+        issues.append("Не удалось определить границу технической полосы.")
         return Analysis(None, None, None, pixel_size, tuple(issues))
 
     band = gray.crop((0, crop_y, gray.width, gray.height))

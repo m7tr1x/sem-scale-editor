@@ -41,6 +41,14 @@ class BatchTests(unittest.TestCase):
             again, = export_files([confirmed], source, output, {confirmed: correction})
             self.assertEqual(again.status, "skipped")
 
+            blocked_output = root / "занятый путь"
+            blocked_output.mkdir()
+            existing_file = blocked_output / "01"
+            existing_file.write_bytes(b"existing file")
+            blocked, = export_files([confirmed], source, blocked_output, {confirmed: correction})
+            self.assertEqual(blocked.status, "error")
+            self.assertEqual(existing_file.read_bytes(), b"existing file")
+
     def test_duplicate_stems_do_not_share_output(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

@@ -652,7 +652,7 @@ class MainWindow(QMainWindow):
 
     def finish_export(self):
         counts = (
-            ("saved", "Сохранено"), ("review", "Проверить"),
+            ("saved", "Сохранено"), ("review", "На проверку"),
             ("skipped", "Пропущено"), ("error", "Ошибок"),
         )
         self.summary.setText(" · ".join(

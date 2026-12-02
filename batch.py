@@ -36,7 +36,7 @@ def export_files(
     destination_root = destination_root.resolve()
     for source, relative in zip(sources, paths):
         if counts[relative.as_posix().casefold()] > 1:
-            yield ExportResult(source, "error", f"Несколько TIFF дают один путь {relative}.")
+            yield ExportResult(source, "error", f"Из нескольких TIFF получился бы один и тот же JPEG ({relative}).")
             continue
 
         destination = destination_root / relative
@@ -47,7 +47,10 @@ def export_files(
             output, _ = prepare_image(image, report, corrections.get(source))
             save_jpeg(output, destination)
         except FileExistsError:
-            yield ExportResult(source, "skipped", f"Файл уже существует: {relative}")
+            if destination.is_file():
+                yield ExportResult(source, "skipped", f"JPEG {relative} уже есть.")
+            else:
+                yield ExportResult(source, "error", f"Не удалось сохранить {relative}. Путь занят.")
         except ReviewRequired as error:
             yield ExportResult(source, "review", str(error))
         except (OSError, ValueError, Image.DecompressionBombError) as error:
